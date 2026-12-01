@@ -17,13 +17,17 @@
   #msg { margin-top: 12px; padding: 10px; border-radius: 6px; display: none; }
   .ok { background: #d9f7e4; display: block !important; }
   .err { background: #fde0e0; display: block !important; }
+  #fotoInput { display: none; }
+  #diag { margin-top: 18px; font-size: 11px; color: #666; white-space: pre-wrap; word-break: break-all; }
 </style>
 </head>
 <body>
 <h1>Escáner de códigos</h1>
 
 <video id="video" playsinline muted></video>
-<button id="startBtn" class="sec" type="button">Iniciar cámara</button>
+<button id="startBtn" class="sec" type="button">Iniciar cámara en vivo</button>
+<button id="fotoBtn" class="sec" type="button">Escanear con la cámara del teléfono (foto)</button>
+<input id="fotoInput" type="file" accept="image/*" capture="environment">
 
 <label>Código
   <input id="codigo" placeholder="Escanea o escribe el código" autocomplete="off">
@@ -52,6 +56,8 @@
 <button id="guardar" type="button">Guardar</button>
 <div id="msg"></div>
 
+<div id="diag"></div>
+
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script>
 // Configuración. El endpoint es la URL /exec de la aplicación web de Apps Script.
@@ -62,16 +68,40 @@ const CONFIG = {
 };
 
 const $ = id => document.getElementById(id);
-const hints = new Map();
-hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.CODE_128]);
-hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
-const reader = new ZXing.BrowserMultiFormatReader(hints);
-let controles = null;
-
+const diagLineas = [];
+function diag(texto) {
+  diagLineas.push(texto);
+  $('diag').textContent = 'Diagnóstico:\n' + diagLineas.join('\n');
+}
 function mostrar(texto, ok) {
   const m = $('msg');
   m.textContent = texto;
   m.className = ok ? 'ok' : 'err';
+}
+
+diag('Contexto seguro (https): ' + window.isSecureContext);
+diag('getUserMedia disponible: ' + !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia));
+diag('Navegador: ' + navigator.userAgent.slice(0, 160));
+
+let reader = null;
+let controles = null;
+
+if (typeof ZXing === 'undefined') {
+  diag('ERROR: no cargó la librería de escaneo (ZXing). Revisa la conexión a internet.');
+  $('startBtn').disabled = true;
+  $('fotoBtn').disabled = true;
+} else {
+  diag('Librería de escaneo: OK');
+  const hints = new Map();
+  hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.CODE_128]);
+  hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+  reader = new ZXing.BrowserMultiFormatReader(hints);
+}
+
+function aplicarCodigo(resultado) {
+  $('codigo').value = resultado.getText();
+  $('formato').textContent = 'Formato: ' + ZXing.BarcodeFormat[resultado.getBarcodeFormat()];
+  if (navigator.vibrate) navigator.vibrate(100);
 }
 
 function actualizarEtiqueta() {
@@ -80,28 +110,49 @@ function actualizarEtiqueta() {
 }
 $('tipo').addEventListener('change', actualizarEtiqueta);
 
+// Cámara en vivo
 async function iniciarCamara() {
-  if (controles) return;
+  if (!reader || controles) return;
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) {
+    mostrar('Este navegador no permite la cámara en vivo. Usa el botón de foto.', false);
+    return;
+  }
   try {
     controles = await reader.decodeFromConstraints(
       { video: { facingMode: { ideal: 'environment' } }, audio: false },
       $('video'),
-      (resultado) => {
-        if (resultado) {
-          $('codigo').value = resultado.getText();
-          $('formato').textContent = 'Formato: ' + ZXing.BarcodeFormat[resultado.getBarcodeFormat()];
-          if (navigator.vibrate) navigator.vibrate(100);
-        }
-      }
+      (resultado) => { if (resultado) aplicarCodigo(resultado); }
     );
     $('startBtn').textContent = 'Cámara activa';
+    diag('Cámara en vivo iniciada.');
   } catch (e) {
     controles = null;
-    mostrar('No se pudo abrir la cámara: ' + e.message, false);
+    diag('Error de cámara: ' + (e.name || '') + ' ' + (e.message || e));
+    mostrar('No se pudo abrir la cámara en vivo. Usa el botón de foto.', false);
   }
 }
 $('startBtn').addEventListener('click', iniciarCamara);
 
+// Escaneo con la cámara nativa del teléfono (foto)
+$('fotoBtn').addEventListener('click', () => $('fotoInput').click());
+$('fotoInput').addEventListener('change', async (ev) => {
+  const archivo = ev.target.files[0];
+  if (!archivo || !reader) return;
+  const url = URL.createObjectURL(archivo);
+  try {
+    const resultado = await reader.decodeFromImageUrl(url);
+    aplicarCodigo(resultado);
+    mostrar('Código leído de la foto.', true);
+  } catch (e) {
+    diag('Error al leer foto: ' + (e.name || '') + ' ' + (e.message || e));
+    mostrar('No se encontró un código en la foto. Acércate, enfoca bien y vuelve a intentar.', false);
+  } finally {
+    URL.revokeObjectURL(url);
+    ev.target.value = '';
+  }
+});
+
+// Guardar en la hoja
 async function guardar() {
   const codigo = $('codigo').value.trim();
   const cantidad = $('cantidad').value.trim();
@@ -109,10 +160,6 @@ async function guardar() {
 
   if (!codigo) { mostrar('Falta el código.', false); return; }
   if (!cantidad) { mostrar('Falta la ' + (esMedidor ? 'lectura.' : 'cantidad.'), false); return; }
-  if (CONFIG.endpoint.startsWith('PEGA_AQUI')) {
-    mostrar('Falta configurar la URL del script (CONFIG.endpoint).', false);
-    return;
-  }
 
   const formatoTxt = $('formato').textContent.replace('Formato: ', '') || 'manual';
   const payload = {
@@ -144,7 +191,8 @@ async function guardar() {
       mostrar('Error: ' + (j.error || 'desconocido'), false);
     }
   } catch (e) {
-    mostrar('No se pudo enviar: ' + e.message, false);
+    diag('Error al enviar: ' + (e.name || '') + ' ' + (e.message || e));
+    mostrar('No se pudo enviar. Revisa la conexión e intenta de nuevo.', false);
   }
   $('guardar').disabled = false;
 }
