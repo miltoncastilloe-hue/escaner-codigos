@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Escáner de códigos</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 12px; background: #f4f6f8; color: #222; }
+  h1 { font-size: 20px; margin: 4px 0 12px; }
+  #video { width: 100%; max-height: 45vh; background: #000; border-radius: 8px; object-fit: cover; }
+  label { display: block; margin-top: 10px; font-weight: 600; font-size: 14px; }
+  input, select, textarea { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; border: 1px solid #bbb; border-radius: 6px; margin-top: 4px; background: #fff; }
+  button { width: 100%; padding: 14px; font-size: 17px; border: 0; border-radius: 8px; margin-top: 12px; background: #0a7d4f; color: #fff; }
+  button.sec { background: #3d4a5c; }
+  button:disabled { opacity: .6; }
+  #formato { font-size: 13px; color: #555; margin-top: 4px; min-height: 16px; }
+  #msg { margin-top: 12px; padding: 10px; border-radius: 6px; display: none; }
+  .ok { background: #d9f7e4; display: block !important; }
+  .err { background: #fde0e0; display: block !important; }
+</style>
+</head>
+<body>
+<h1>Escáner de códigos</h1>
+
+<video id="video" playsinline muted></video>
+<button id="startBtn" class="sec" type="button">Iniciar cámara</button>
+
+<label>Código
+  <input id="codigo" placeholder="Escanea o escribe el código" autocomplete="off">
+</label>
+<div id="formato"></div>
+
+<label>Tipo
+  <select id="tipo">
+    <option value="Bodega">Bodega</option>
+    <option value="Medidor">Medidor</option>
+  </select>
+</label>
+
+<label id="lblCant">Cantidad
+  <input id="cantidad" type="number" inputmode="decimal" step="any" min="0">
+</label>
+
+<label>Usuario
+  <input id="usuario" autocomplete="name">
+</label>
+
+<label>Notas
+  <textarea id="notas" rows="2"></textarea>
+</label>
+
+<button id="guardar" type="button">Guardar</button>
+<div id="msg"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
+<script>
+// Configuración. El endpoint es la URL /exec de la aplicación web de Apps Script.
+const CONFIG = {
+  endpoint: 'PEGA_AQUI_LA_URL_EXEC',
+  token: 'esc-7Qk2mV9xR4pL8wZ3',
+  hoja: 'Escaneos'
+};
+
+const $ = id => document.getElementById(id);
+const hints = new Map();
+hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.CODE_128]);
+hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+const reader = new ZXing.BrowserMultiFormatReader(hints);
+let controles = null;
+
+function mostrar(texto, ok) {
+  const m = $('msg');
+  m.textContent = texto;
+  m.className = ok ? 'ok' : 'err';
+}
+
+function actualizarEtiqueta() {
+  const esMedidor = $('tipo').value === 'Medidor';
+  $('lblCant').firstChild.textContent = (esMedidor ? 'Lectura' : 'Cantidad') + ' ';
+}
+$('tipo').addEventListener('change', actualizarEtiqueta);
+
+async function iniciarCamara() {
+  if (controles) return;
+  try {
+    controles = await reader.decodeFromConstraints(
+      { video: { facingMode: { ideal: 'environment' } }, audio: false },
+      $('video'),
+      (resultado) => {
+        if (resultado) {
+          $('codigo').value = resultado.getText();
+          $('formato').textContent = 'Formato: ' + ZXing.BarcodeFormat[resultado.getBarcodeFormat()];
+          if (navigator.vibrate) navigator.vibrate(100);
+        }
+      }
+    );
+    $('startBtn').textContent = 'Cámara activa';
+  } catch (e) {
+    controles = null;
+    mostrar('No se pudo abrir la cámara: ' + e.message, false);
+  }
+}
+$('startBtn').addEventListener('click', iniciarCamara);
+
+async function guardar() {
+  const codigo = $('codigo').value.trim();
+  const cantidad = $('cantidad').value.trim();
+  const esMedidor = $('tipo').value === 'Medidor';
+
+  if (!codigo) { mostrar('Falta el código.', false); return; }
+  if (!cantidad) { mostrar('Falta la ' + (esMedidor ? 'lectura.' : 'cantidad.'), false); return; }
+  if (CONFIG.endpoint.startsWith('PEGA_AQUI')) {
+    mostrar('Falta configurar la URL del script (CONFIG.endpoint).', false);
+    return;
+  }
+
+  const formatoTxt = $('formato').textContent.replace('Formato: ', '') || 'manual';
+  const payload = {
+    token: CONFIG.token,
+    hoja: CONFIG.hoja,
+    fecha: new Date().toISOString(),
+    tipo: $('tipo').value,
+    codigo: codigo,
+    formato: formatoTxt,
+    cantidad: cantidad,
+    usuario: $('usuario').value.trim(),
+    notas: $('notas').value.trim()
+  };
+
+  $('guardar').disabled = true;
+  try {
+    const r = await fetch(CONFIG.endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload)
+    });
+    const j = await r.json();
+    if (j.ok) {
+      mostrar('Guardado en la hoja.', true);
+      $('codigo').value = '';
+      $('cantidad').value = '';
+      $('formato').textContent = '';
+    } else {
+      mostrar('Error: ' + (j.error || 'desconocido'), false);
+    }
+  } catch (e) {
+    mostrar('No se pudo enviar: ' + e.message, false);
+  }
+  $('guardar').disabled = false;
+}
+$('guardar').addEventListener('click', guardar);
+
+actualizarEtiqueta();
+</script>
+</body>
+</html>
